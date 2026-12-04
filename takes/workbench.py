@@ -17,6 +17,13 @@ from media.repository import initialize_assets
 from mix.preview import preview_revision
 from takes.apply import apply_take
 from takes.assignments import Assignment, TakeConflict, get_assignment, initialize_assignments, issue_take
+from takes.pairs import (
+    PairConflict,
+    claim_pair,
+    create_recording_pair,
+    initialize_pairs,
+    pair_view,
+)
 from takes.returns import accept_return, get_receipt, initialize_receipts
 
 
@@ -35,6 +42,7 @@ def initialize_workspace(database: str | PathLike[str]) -> None:
         initialize_masters(db)
         initialize_assignments(db)
         initialize_receipts(db)
+        initialize_pairs(db)
 
 
 def dispatch_json(db: sqlite3.Connection, method: str, path: str,
@@ -53,7 +61,31 @@ def _fields(body: object, *names: str) -> tuple:
     return tuple(body[name] for name in names)
 
 
+def _positive_path_id(key: str) -> int:
+    if not key.isascii() or not key.isdecimal():
+        raise ValueError('path identifier must be a positive integer')
+    identifier = int(key)
+    if identifier <= 0:
+        raise ValueError('path identifier must be a positive integer')
+    return identifier
+
+
 def _post(db: sqlite3.Connection, route: str, body: object) -> tuple[int, dict]:
+    if route == '/recording-pairs':
+        pair_id, revision_id, candidates = _fields(
+            body, 'pair_id', 'revision_id', 'candidates'
+        )
+        create_recording_pair(db, pair_id, revision_id, candidates)
+        return 201, pair_view(db, pair_id)
+
+    pair_parts = route.split('/')
+    if (len(pair_parts) == 4 and pair_parts[1] == 'recording-pairs'
+            and pair_parts[3] == 'claim'):
+        pair_id = _positive_path_id(pair_parts[2])
+        seat, candidate_id, revision_id = _fields(body, 'seat', 'candidate_id', 'revision_id')
+        take_id = claim_pair(db, pair_id, seat, candidate_id, revision_id)
+        return 201, {'take_id': take_id}
+
     match route:
         case '/assets':
             asset = register_asset(db, *_fields(body, 'source', 'sample_rate', 'frames'))
@@ -87,6 +119,8 @@ def _get(db: sqlite3.Connection, route: str) -> dict:
     if len(parts) != 3 or not parts[2]:
         raise KeyError('unknown route')
     _, collection, key = parts
+    if collection == 'recording-pairs':
+        return pair_view(db, _positive_path_id(key))
     if collection == 'scenes':
         head = read_scene_head(db, unquote(key, errors='strict'))
         if head is None:
@@ -157,7 +191,7 @@ def serve_workbench(database: str | PathLike[str], port: int = 0, *,
                 status, result = 400, {'error': 'invalid_request', 'message': str(exc)}
             except KeyError as exc:
                 status, result = 404, {'error': 'not_found', 'message': str(exc.args[0])}
-            except (RevisionConflict, TakeConflict) as exc:
+            except (RevisionConflict, TakeConflict, PairConflict) as exc:
                 status, result = 409, {'error': 'conflict', 'message': str(exc)}
             except sqlite3.Error:
                 status, result = 500, {'error': 'storage_failure', 'message': 'database operation failed'}

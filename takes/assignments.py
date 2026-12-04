@@ -32,16 +32,21 @@ def initialize_assignments(db: sqlite3.Connection) -> None:
     ''')
 
 
+def insert_assignment(db: sqlite3.Connection, revision_id: int, start: int, end: int) -> Assignment:
+    """Freeze a recording window and insert a pending take in the caller's transaction."""
+    revision = get_revision(db, revision_id)
+    window = capture_recording_window(revision, start, end)
+    cursor = db.execute('''
+        INSERT INTO take_assignments(revision_id, recording_window, state)
+        VALUES (?, ?, 'pending')
+    ''', (revision_id, json.dumps(asdict(window))))
+    return Assignment(cursor.lastrowid, window, 'pending', None)
+
+
 def issue_take(db: sqlite3.Connection, revision_id: int, start: int, end: int) -> Assignment:
     with db:
         db.execute('BEGIN IMMEDIATE')
-        revision = get_revision(db, revision_id)
-        window = capture_recording_window(revision, start, end)
-        cursor = db.execute('''
-            INSERT INTO take_assignments(revision_id, recording_window, state)
-            VALUES (?, ?, 'pending')
-        ''', (revision_id, json.dumps(asdict(window))))
-        return Assignment(cursor.lastrowid, window, 'pending', None)
+        return insert_assignment(db, revision_id, start, end)
 
 
 def get_assignment(db: sqlite3.Connection, take_id: int) -> Assignment:

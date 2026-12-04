@@ -51,6 +51,13 @@ def submit_revision(db: sqlite3.Connection, scene: str, parent_revision_id: int 
         else:
             layout = get_revision(db, head.revision_id).layout
         candidate = apply_instructions(db, layout, operations)
+        # Paired-dispatch gate: an ordinary edit may publish only while the
+        # scene's open pair group still has a redeemable disjoint pair for both
+        # seats. Raising here rolls the transaction back, so neither the
+        # revision row nor the scene header changes.
+        from takes.pairs import guard_edit_for_pairs
+
+        guard_edit_for_pairs(db, scene, candidate)
         cursor = db.execute(
             'INSERT INTO revisions(scene, parent_id, snapshot) VALUES (?, ?, ?)',
             (scene, parent_revision_id, json.dumps(asdict(candidate))),
